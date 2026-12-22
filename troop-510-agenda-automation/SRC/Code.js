@@ -3,6 +3,27 @@ const TEMPLATE_DOC_ID = 'YOUR_TEMPLATE_ID_HERE';
 const RESPONSES_TAB_NAME = 'Form Responses 10'; // Change if your response tab has a different name
 const EMAILS_TAB_NAME = 'emails';
 
+// Map internal tags to friendly display names for the missing-report callout
+const SUBCOMMITTEE_LABELS = {
+  "safety_minutes": "Safety Minute",
+  "previous meetings minutes": "Secretary (Meeting Minutes)",
+  "Scoutmaster_mcconnell_Report": "Scoutmaster (Boy Troop)",
+  "Membership_Report": "Membership",
+  "Recruiting_Report": "Recruiting",
+  "Training_Report": "Training",
+  "Treasurer_Report": "Treasurer",
+  "Fall_wreaths_Report": "Fall Wreaths",
+  "Popcorn_Report": "Fall Popcorn",
+  "EggMyYard_Report": "Egg My Yard",
+  "Advancement_Report": "Advancement",
+  "Eagle_Report": "Eagle Coordinator",
+  "Awards_Report": "Awards",
+  "Outdoor_Report": "Outdoor Program",
+  "Fun_Report": "Fun Committee",
+  "Announcement_Report": "Announcements / Other Business",
+  "cor_report": "Chartered Org Rep (COR)"
+};
+
 // ==========================================
 // CUSTOM MENU IN GOOGLE SHEETS
 // ==========================================
@@ -20,20 +41,32 @@ function manualGenerateCurrent() {
   const twoMonthsFromNow = new Date(today.getTime() + (60 * 24 * 60 * 60 * 1000));
   const calendars = CalendarApp.getAllCalendars();
   
-  let currentMeetingDate = null; 
+  let currentMeetingEvent = null;
 
   for (let i = 0; i < calendars.length; i++) {
     const events = calendars[i].getEvents(today, twoMonthsFromNow, {search: 'Committee Meeting'});
     if (events.length > 0) {
-      currentMeetingDate = events[0].getStartTime();
+      currentMeetingEvent = events[0];
       break;
     }
   }
   
-  if (currentMeetingDate) {
-    const currentAgendaUrl = generateAgenda(currentMeetingDate, true);
-    sendHtmlEmail(currentAgendaUrl, "#", currentMeetingDate, null); 
-    updateFormWithLatest(); // Force form to sync when agenda generates
+  if (currentMeetingEvent) {
+    const currentMeetingDate = currentMeetingEvent.getStartTime();
+    const meetingLocation = currentMeetingEvent.getLocation() || "American Legion";
+    const currentAgenda = generateAgenda(currentMeetingDate, true);
+    
+    sendHtmlEmail(
+      currentAgenda.docUrl,
+      "#",
+      currentMeetingDate,
+      null,
+      currentAgenda.folderUrl,
+      meetingLocation,
+      currentAgenda.missingReports,
+      currentAgenda.minutesUrl
+    );
+    updateFormWithLatest();
     SpreadsheetApp.getUi().alert("Agenda Updated! Check your email for the new link.");
   } else {
     SpreadsheetApp.getUi().alert("Error: Could not find an upcoming Committee Meeting on the calendar.");
@@ -76,13 +109,12 @@ function addCorReportToExistingForm() {
 }
 
 // ==========================================
-// NEW: REAL-TIME FORM DASHBOARD SYNC
+// REAL-TIME FORM DASHBOARD SYNC
 // ==========================================
 function setupFormTrigger() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const triggers = ScriptApp.getProjectTriggers();
   
-  // Prevent duplicate triggers from being created
   let hasTrigger = triggers.some(t => t.getHandlerFunction() === 'updateFormWithLatest');
   if (!hasTrigger) {
     ScriptApp.newTrigger('updateFormWithLatest')
@@ -94,7 +126,6 @@ function setupFormTrigger() {
     SpreadsheetApp.getUi().alert("Live Sync is already active on this form.");
   }
   
-  // Run it once immediately to populate the form right now
   updateFormWithLatest();
 }
 
@@ -143,7 +174,6 @@ function updateFormWithLatest() {
     }
   }
 
-  // Update every paragraph question in the form
   const items = form.getItems(FormApp.ItemType.PARAGRAPH_TEXT);
   items.forEach(item => {
     let pItem = item.asParagraphTextItem();
@@ -155,7 +185,6 @@ function updateFormWithLatest() {
     
     let currentText = isPending ? "Pending next month's submissions." : (latestResponses[tag] || "No update currently on file.");
     
-    // Push the dynamic dashboard text to the Google Form
     pItem.setHelpText(`${basePrompt}\n\n👇 CURRENTLY FILED REPORT (Review Only) 👇\n--------------------------------------------------\n${currentText}\n--------------------------------------------------\n(Submit a new response below to overwrite this.)`);
   });
 }
@@ -199,7 +228,6 @@ function buildTroopForm() {
 
   const mcItem = form.addListItem().setTitle('Select your Subcommittee / Role').setRequired(true);
   const choices = [];
-  
   const standardPrompt = "Please provide your update in this box.";
 
   subcommittees.forEach(sub => {
@@ -228,17 +256,29 @@ function runDailyCalendarCheck() {
   for (let i = 0; i < calendars.length; i++) {
     const events = calendars[i].getEventsForDay(tenDaysFromNow, {search: 'Committee Meeting'});
     if (events.length > 0) {
-      const currentMeetingDate = events[0].getStartTime();
-      const currentAgendaUrl = generateAgenda(currentMeetingDate, true);
+      const currentMeetingEvent = events[0];
+      const currentMeetingDate = currentMeetingEvent.getStartTime();
+      const meetingLocation = currentMeetingEvent.getLocation() || "American Legion";
+      const currentAgenda = generateAgenda(currentMeetingDate, true);
       
       const nextMeetingDate = getNextMeetingDateObj(currentMeetingDate);
       let nextAgendaUrl = "#";
       if (nextMeetingDate) {
-        nextAgendaUrl = generateAgenda(nextMeetingDate, false);
+        const nextAgenda = generateAgenda(nextMeetingDate, false);
+        nextAgendaUrl = nextAgenda.docUrl;
       }
 
-      sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, nextMeetingDate);
-      updateFormWithLatest(); // Force form to sync
+      sendHtmlEmail(
+        currentAgenda.docUrl,
+        nextAgendaUrl,
+        currentMeetingDate,
+        nextMeetingDate,
+        currentAgenda.folderUrl,
+        meetingLocation,
+        currentAgenda.missingReports,
+        currentAgenda.minutesUrl
+      );
+      updateFormWithLatest();
       foundMeeting = true;
       break; 
     }
@@ -259,27 +299,37 @@ function testRunNow() {
   const twoMonthsFromNow = new Date(today.getTime() + (60 * 24 * 60 * 60 * 1000));
   const calendars = CalendarApp.getAllCalendars();
   
-  let currentMeetingDate = today; 
-  let found = false;
+  let currentMeetingDate = today;
+  let meetingLocation = "American Legion";
 
   for (let i = 0; i < calendars.length; i++) {
     const events = calendars[i].getEvents(today, twoMonthsFromNow, {search: 'Committee Meeting'});
     if (events.length > 0) {
       currentMeetingDate = events[0].getStartTime();
-      found = true;
+      meetingLocation = events[0].getLocation() || "American Legion";
       break;
     }
   }
   
-  const currentAgendaUrl = generateAgenda(currentMeetingDate, true);
+  const currentAgenda = generateAgenda(currentMeetingDate, true);
   
   const nextMeetingDate = getNextMeetingDateObj(currentMeetingDate);
   let nextAgendaUrl = "#";
   if (nextMeetingDate) {
-    nextAgendaUrl = generateAgenda(nextMeetingDate, false);
+    const nextAgenda = generateAgenda(nextMeetingDate, false);
+    nextAgendaUrl = nextAgenda.docUrl;
   }
 
-  sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, nextMeetingDate);
+  sendHtmlEmail(
+    currentAgenda.docUrl,
+    nextAgendaUrl,
+    currentMeetingDate,
+    nextMeetingDate,
+    currentAgenda.folderUrl,
+    meetingLocation,
+    currentAgenda.missingReports,
+    currentAgenda.minutesUrl
+  );
   updateFormWithLatest(); 
 }
 
@@ -338,18 +388,11 @@ function generateAgenda(meetingDate, isCurrentMonth = true) {
   const year = meetingDate.getFullYear();
   const monthStr = String(meetingDate.getMonth() + 1).padStart(2, '0');
   const folderName = `${year}-${monthStr}_committee_meeting`; 
-  
   const docName = `${year}.${Utilities.formatDate(meetingDate, "CST", "MM.dd")} - Meeting Agenda`;
 
   const masterFolder = DriveApp.getFolderById(MASTER_FOLDER_ID);
-  
   const folderIterator = masterFolder.getFoldersByName(folderName);
-  let targetFolder;
-  if (folderIterator.hasNext()) {
-    targetFolder = folderIterator.next();
-  } else {
-    targetFolder = masterFolder.createFolder(folderName);
-  }
+  let targetFolder = folderIterator.hasNext() ? folderIterator.next() : masterFolder.createFolder(folderName);
 
   // UPDATE FORM INSTRUCTIONS DYNAMICALLY
   if (isCurrentMonth) {
@@ -414,15 +457,27 @@ function generateAgenda(meetingDate, isCurrentMonth = true) {
     }
   }
 
+  let missingReports = [];
+  let minutesUrl = "";
+
   tags.forEach(tag => {
     if (isPending) {
       body.replaceText(`<<${tag}>>`, "[Pending next month's submissions]");
       return; 
     }
 
-    let reportText = String(latestResponses[tag] || "No update").trim();
-    
+    let rawResponse = latestResponses[tag];
+    if (!rawResponse || String(rawResponse).trim() === "") {
+      missingReports.push(SUBCOMMITTEE_LABELS[tag] || tag);
+    }
+
+    let reportText = String(rawResponse || "No update").trim();
     const isUrl = /^https?:\/\/[^\s]+$/.test(reportText);
+
+    // Capture previous month's minutes URL for the email
+    if (tag === "previous meetings minutes" && isUrl) {
+      minutesUrl = reportText;
+    }
 
     if (isUrl) {
       let found = body.findText(`<<${tag}>>`);
@@ -455,10 +510,15 @@ function generateAgenda(meetingDate, isCurrentMonth = true) {
   });
   
   doc.saveAndClose();
-  return newDoc.getUrl();
+  return {
+    docUrl: newDoc.getUrl(),
+    folderUrl: targetFolder.getUrl(),
+    missingReports: missingReports,
+    minutesUrl: minutesUrl
+  };
 }
 
-function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, nextMeetingDate) {
+function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, nextMeetingDate, currentFolderUrl, meetingLocation, missingReports, minutesUrl) {
   const activeUserEmail = Session.getActiveUser().getEmail();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   
@@ -484,14 +544,37 @@ function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, next
   const currentMonthName = monthNames[currentMeetingDate.getMonth()];
   const nextMonthName = nextMeetingDate ? monthNames[nextMeetingDate.getMonth()] : "Next Month";
 
+  // Format exact meeting date & start time from the calendar event
+  const meetingDateTimeStr = Utilities.formatDate(currentMeetingDate, Session.getScriptTimeZone(), "EEEE, MMMM d, yyyy 'at' h:mm a");
+  const locationDisplay = meetingLocation || "American Legion";
+
   let nextAgendaHtml = nextAgendaUrl !== "#" 
     ? `<a href="${nextAgendaUrl}" style="color: #1a73e8;">Drafted Agenda (${nextMonthName})</a> <br><span style="font-size: 12px; color: #666;">(Pre-generated with clean placeholders)</span>`
     : `<span style="color: red;">No calendar event found for next month.</span>`;
 
+  let minutesHtml = minutesUrl
+    ? `<li style="margin-bottom: 15px;">
+         <strong>Previous Month's Minutes:</strong> <a href="${minutesUrl}" style="color: #1a73e8;">Review Last Month's Minutes</a>
+         <br><span style="font-size: 12px; color: #666;">(Please review ahead of the meeting)</span>
+       </li>`
+    : "";
+
+  let missingReportsHtml = (missingReports && missingReports.length > 0)
+    ? `<div style="background-color: #fff8e1; border-left: 4px solid #f59e0b; padding: 10px 14px; margin: 20px 0; font-size: 13px;">
+         <strong>No submissions yet for:</strong> ${missingReports.join(", ")}
+         <br><span style="color: #666;">Please submit your update using the form above whenever you're ready.</span>
+       </div>`
+    : `<div style="background-color: #e8f5e9; border-left: 4px solid #2e7d32; padding: 10px 14px; margin: 20px 0; font-size: 13px;">
+         <strong>All subcommittee reports have been submitted!</strong>
+       </div>`;
+
   let htmlBody = `
     <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
-      <h2 style="color: #003F87;">Troop 510 Agenda Workflow Executed</h2>
-      <p>Your automated workflow for the upcoming American Legion committee meetings has run successfully.</p>
+      <h2 style="color: #003F87; margin-bottom: 6px;">Troop 510 Committee Meeting & Agenda</h2>
+      <p style="margin-top: 0; font-size: 14px;">
+        <strong>When:</strong> ${meetingDateTimeStr}<br>
+        <strong>Where:</strong> ${locationDisplay}
+      </p>
       
       <h3 style="border-bottom: 1px solid #ccc; padding-bottom: 5px;">Your Action Links</h3>
       <ul>
@@ -500,9 +583,14 @@ function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, next
           <br><span style="font-size: 12px; color: #666;">(This form description has been dynamically updated with the link to the ${currentMonthName} Google Drive folder.)</span>
         </li>
         <li style="margin-bottom: 15px;">
-          <strong>Current Month:</strong> <a href="${currentAgendaUrl}" style="color: #1a73e8;">Drafted Agenda (${currentMonthName})</a>
+          <strong>Current Month Agenda:</strong> <a href="${currentAgendaUrl}" style="color: #1a73e8;">Drafted Agenda (${currentMonthName})</a>
           <br><span style="font-size: 12px; color: #666;">(Recent form responses and QR codes have been injected)</span>
         </li>
+        <li style="margin-bottom: 15px;">
+          <strong>${currentMonthName} Drive Folder:</strong> <a href="${currentFolderUrl}" style="color: #1a73e8;">Open Meeting Folder</a>
+          <br><span style="font-size: 12px; color: #666;">(Upload supporting docs, flyers, or complex reports here)</span>
+        </li>
+        ${minutesHtml}
         <li style="margin-bottom: 15px;">
           <strong>Next Month Prep:</strong> ${nextAgendaHtml}
         </li>
@@ -510,15 +598,17 @@ function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, next
           <strong>Raw Data:</strong> <a href="${sheetUrl}" style="color: #1a73e8;">Responses Spreadsheet</a>
         </li>
       </ul>
+
+      ${missingReportsHtml}
       
       <hr style="border: 0; height: 1px; background: #eee; margin: 20px 0;" />
-      <p style="font-size: 12px; color: #777;"><em>Note: The current and next month's folders are confirmed active in Google Drive. To manually override responses, edit the Google Sheet directly and run the trigger via the custom menu.</em></p>
+      <p style="font-size: 12px; color: #777;"><em>Note: The current and next month's folders are confirmed active in Google Drive. Submitting the form again automatically overwrites your previous entry in the agenda.</em></p>
     </div>
   `;
 
   MailApp.sendEmail({
     to: uniqueRecipients,
-    subject: `[Troop 510] ${currentMonthName} & ${nextMonthName} Agenda Links`,
+    subject: `[Troop 510] ${currentMonthName} Committee Meeting & Agenda Links`,
     htmlBody: htmlBody
   });
 }
