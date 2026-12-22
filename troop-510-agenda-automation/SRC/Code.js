@@ -1,6 +1,6 @@
 const MASTER_FOLDER_ID = 'YOUR_FOLDER_ID_HERE'; 
 const TEMPLATE_DOC_ID = 'YOUR_TEMPLATE_ID_HERE';
-const RESPONSES_TAB_NAME = 'Form Responses 1'; // Change if your response tab has a different name
+const RESPONSES_TAB_NAME = 'Form Responses 10'; // Change if your response tab has a different name
 const EMAILS_TAB_NAME = 'emails';
 
 // ==========================================
