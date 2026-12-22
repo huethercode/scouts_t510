@@ -1,5 +1,7 @@
 const MASTER_FOLDER_ID = 'YOUR_FOLDER_ID_HERE'; 
 const TEMPLATE_DOC_ID = 'YOUR_TEMPLATE_ID_HERE';
+const RESPONSES_TAB_NAME = 'Form Responses 1'; // Change if your response tab has a different name
+const EMAILS_TAB_NAME = 'emails';
 
 // ==========================================
 // CUSTOM MENU IN GOOGLE SHEETS
@@ -8,8 +10,8 @@ function onOpen() {
   const ui = SpreadsheetApp.getUi();
   ui.createMenu('Troop 510 Menu')
       .addItem('Generate Latest Agenda (Current Month)', 'manualGenerateCurrent')
-      .addItem('Activate Live Form Sync', 'setupFormTrigger') // NEW BUTTON
-      .addItem('Force Form Display Update', 'updateFormWithLatest') // NEW BUTTON
+      .addItem('Activate Live Form Sync', 'setupFormTrigger')
+      .addItem('Force Form Display Update', 'updateFormWithLatest')
       .addToUi();
 }
 
@@ -36,6 +38,41 @@ function manualGenerateCurrent() {
   } else {
     SpreadsheetApp.getUi().alert("Error: Could not find an upcoming Committee Meeting on the calendar.");
   }
+}
+
+// ==========================================
+// ONE-TIME HELPER: ADD cor_report TO EXISTING FORM
+// ==========================================
+function addCorReportToExistingForm() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const formUrl = ss.getFormUrl();
+  if (!formUrl) {
+    Logger.log("No form is attached to this sheet.");
+    return;
+  }
+
+  const form = FormApp.openByUrl(formUrl);
+  const listItem = form.getItems(FormApp.ItemType.LIST)[0].asListItem();
+  const choices = listItem.getChoices();
+
+  // Prevent duplicate entry if run more than once
+  const alreadyExists = choices.some(c => c.getValue() === 'Chartered Org Rep (COR)');
+  if (alreadyExists) {
+    Logger.log("cor_report already exists on the form.");
+    return;
+  }
+
+  const pageBreak = form.addPageBreakItem()
+    .setTitle('Chartered Org Rep (COR)')
+    .setGoToPage(FormApp.PageNavigationType.SUBMIT);
+  const question = form.addParagraphTextItem()
+    .setTitle('cor_report')
+    .setRequired(true);
+  question.setHelpText("Please provide your update in this box.");
+
+  choices.push(listItem.createChoice('Chartered Org Rep (COR)', pageBreak));
+  listItem.setChoices(choices);
+  Logger.log("Added cor_report to the existing form successfully!");
 }
 
 // ==========================================
@@ -88,7 +125,8 @@ function updateFormWithLatest() {
     isPending = daysUntilMeeting > 20;
 
     if (!isPending) {
-      const data = ss.getActiveSheet().getDataRange().getValues();
+      const sheet = ss.getSheetByName(RESPONSES_TAB_NAME) || ss.getSheets()[0];
+      const data = sheet.getDataRange().getValues();
       const headers = data[0]; 
       const tenDaysBeforeMeeting = new Date(currentMeetingDate.getTime() - (10 * 24 * 60 * 60 * 1000));
 
@@ -143,7 +181,6 @@ function buildTroopForm() {
     { name: "Safety Minute", tag: "safety_minutes" },
     { name: "Secretary (Meeting Minutes Link)", tag: "previous meetings minutes" },
     { name: "Scoutmaster (Boy Troop)", tag: "Scoutmaster_mcconnell_Report" },
-    { name: "Scoutmaster (Girl Troop)", tag: "Scoutmaster_cain_Report" }, 
     { name: "Membership", tag: "Membership_Report" },
     { name: "Recruiting", tag: "Recruiting_Report" },
     { name: "Training", tag: "Training_Report" },
@@ -155,9 +192,9 @@ function buildTroopForm() {
     { name: "Eagle Coordinator", tag: "Eagle_Report" },
     { name: "Awards", tag: "Awards_Report" },
     { name: "Outdoor Program", tag: "Outdoor_Report" },
-    { name: "Service Opportunities", tag: "Service_Report" },
     { name: "Fun Committee", tag: "Fun_Report" },
-    { name: "Announcements / Other Business", tag: "Announcement_Report" } 
+    { name: "Announcements / Other Business", tag: "Announcement_Report" },
+    { name: "Chartered Org Rep (COR)", tag: "cor_report" }
   ];
 
   const mcItem = form.addListItem().setTitle('Select your Subcommittee / Role').setRequired(true);
@@ -349,13 +386,15 @@ function generateAgenda(meetingDate, isCurrentMonth = true) {
   const isPending = daysUntilMeeting > 20;
   
   const tags = [
-    "safety_minutes", "previous meetings minutes", "Scoutmaster_mcconnell_Report", "Scoutmaster_cain_Report",
+    "safety_minutes", "previous meetings minutes", "Scoutmaster_mcconnell_Report",
     "Membership_Report", "Recruiting_Report", "Training_Report", "Treasurer_Report", 
     "Fall_wreaths_Report", "Popcorn_Report", "EggMyYard_Report", "Advancement_Report", 
-    "Eagle_Report", "Awards_Report", "Outdoor_Report", "Service_Report", "Fun_Report", "Announcement_Report"
+    "Eagle_Report", "Awards_Report", "Outdoor_Report", "Fun_Report", "Announcement_Report",
+    "cor_report"
   ];
 
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(RESPONSES_TAB_NAME) || ss.getSheets()[0];
   const data = sheet.getDataRange().getValues();
   const headers = data[0]; 
   
@@ -420,8 +459,23 @@ function generateAgenda(meetingDate, isCurrentMonth = true) {
 }
 
 function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, nextMeetingDate) {
-  const email = Session.getActiveUser().getEmail();
+  const activeUserEmail = Session.getActiveUser().getEmail();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  
+  // Gather emails from the "emails" tab (Column A)
+  const emailsSheet = ss.getSheetByName(EMAILS_TAB_NAME);
+  let recipientList = [activeUserEmail];
+
+  if (emailsSheet) {
+    const emailData = emailsSheet.getDataRange().getValues();
+    for (let i = 0; i < emailData.length; i++) {
+      const val = String(emailData[i][0]).trim();
+      if (val.includes('@')) {
+        recipientList.push(val);
+      }
+    }
+  }
+  const uniqueRecipients = [...new Set(recipientList)].join(',');
   
   const formUrl = ss.getFormUrl() || "Form not created yet. Run buildTroopForm() first.";
   const sheetUrl = ss.getUrl();
@@ -463,7 +517,7 @@ function sendHtmlEmail(currentAgendaUrl, nextAgendaUrl, currentMeetingDate, next
   `;
 
   MailApp.sendEmail({
-    to: email,
+    to: uniqueRecipients,
     subject: `[Troop 510] ${currentMonthName} & ${nextMonthName} Agenda Links`,
     htmlBody: htmlBody
   });
